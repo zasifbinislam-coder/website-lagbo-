@@ -1,27 +1,24 @@
 /* Vercel serverless function — receives Contact-page messages.
-   - Writes the message into Supabase `contact_messages` table.
-   - Sends an email via Resend.
-   - Best-effort on both; always returns 200. */
+   - Stores the message in Supabase `contact_messages` and emails it via Resend.
+   - Returns 200 ONLY if it was stored or emailed; otherwise 503. */
 
-import { getSupabase } from './_supabase.js';
-
-const TO_EMAIL = process.env.LEAD_TO_EMAIL || 'websitelagbo@gmail.com';
-const FROM_EMAIL = process.env.LEAD_FROM_EMAIL || 'onboarding@resend.dev';
+import {
+  clip, escapeHtml as escape, clientIp, rateLimited, sendEmail, saveRow, received,
+} from './_intake.js';
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
-  if (req.method === 'OPTIONS') return res.status(200).end();
+  if (req.method === 'OPTIONS') return res.status(204).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
 
-  const data = req.body || {};
+  const data = req.body && typeof req.body === 'object' ? req.body : {};
+  const ip = clientIp(req);
+  if (rateLimited(`contact:${ip || 'unknown'}`)) {
+    return res.status(429).json({ error: 'Too many requests. Please try again later.' });
+  }
 
-  // Minimum field validation — block empty-body / spam submissions.
-  const name = (data.name || '').toString().trim();
-  const phone = (data.phone || '').toString().trim();
-  const message = (data.message || '').toString().trim();
+  const name = clip(data.name, 120);
+  const phone = clip(data.phone, 20);
+  const message = clip(data.message, 4000);
   if (!name || !phone || !message) {
     return res.status(400).json({ error: 'Missing required fields: name, phone, message' });
   }
@@ -33,83 +30,47 @@ export default async function handler(req, res) {
     receivedAt: new Date().toISOString(),
     name,
     phone,
-    email: (data.email || '').toString().trim(),
-    subject: (data.subject || '').toString().trim(),
+    email: clip(data.email, 160),
+    subject: clip(data.subject, 200),
     message,
-    lang: data.lang || '',
-    ip: req.headers['x-forwarded-for'] || '',
-    ua: req.headers['user-agent'] || '',
+    lang: clip(data.lang, 8),
+    ip,
+    ua: clip(req.headers['user-agent'], 300),
   };
 
   console.log('NEW CONTACT MESSAGE', JSON.stringify(summary));
 
-  // ---- 1. Persist to Supabase ----
-  const supa = getSupabase();
-  if (supa) {
-    try {
-      const { error: insertErr } = await supa.from('contact_messages').insert({
-        name:    summary.name,
-        phone:   summary.phone,
-        email:   summary.email || null,
-        subject: summary.subject || null,
-        message: summary.message,
-        lang:    summary.lang || 'bn',
-        ip:      summary.ip || null,
-        ua:      summary.ua || null,
-      });
-      if (insertErr) console.error('Supabase insert error', insertErr);
-    } catch (e) {
-      console.error('Supabase exception', e);
-    }
-  }
+  const saved = await saveRow('contact_messages', {
+    name:    summary.name,
+    phone:   summary.phone,
+    email:   summary.email || null,
+    subject: summary.subject || null,
+    message: summary.message,
+    lang:    summary.lang || 'bn',
+    ip:      summary.ip || null,
+    ua:      summary.ua || null,
+  });
 
-  // ---- 2. Email via Resend ----
-  const apiKey = process.env.RESEND_API_KEY;
-  if (apiKey) {
-    try {
-      const html = `
-        <h2>📨 New Contact Message</h2>
-        <p><strong>Name:</strong> ${escape(summary.name)}</p>
-        <p><strong>Phone:</strong> <a href="tel:${escape(summary.phone)}">${escape(summary.phone)}</a></p>
-        <p><strong>Email:</strong> ${escape(summary.email) || '<em>not provided</em>'}</p>
-        <p><strong>Subject:</strong> ${escape(summary.subject) || '<em>not provided</em>'}</p>
-        <hr/>
-        <p style="white-space:pre-wrap">${escape(summary.message)}</p>
-        <hr/>
-        <p style="color:#888;font-size:12px">${summary.receivedAt} · ${escape(summary.lang)} · ${escape(summary.ip)}</p>
-      `;
-      const r = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: `Website Lagbo <${FROM_EMAIL}>`,
-          to: [TO_EMAIL],
-          subject: `📨 ${summary.subject || 'Contact'} — ${summary.name}`,
-          html,
-          reply_to: summary.email || undefined,
-        }),
-      });
-      if (!r.ok) {
-        const text = await r.text();
-        console.error('Resend error', r.status, text);
-      }
-    } catch (e) {
-      console.error('Resend exception', e);
-    }
-  }
+  const html = `
+    <h2>New Contact Message</h2>
+    <p><strong>Name:</strong> ${escape(summary.name)}</p>
+    <p><strong>Phone:</strong> <a href="tel:${escape(summary.phone)}">${escape(summary.phone)}</a></p>
+    <p><strong>Email:</strong> ${escape(summary.email) || '<em>not provided</em>'}</p>
+    <p><strong>Subject:</strong> ${escape(summary.subject) || '<em>not provided</em>'}</p>
+    <hr/>
+    <p style="white-space:pre-wrap">${escape(summary.message)}</p>
+    <hr/>
+    <p style="color:#888;font-size:12px">${escape(summary.receivedAt)} · ${escape(summary.lang)} · ${escape(summary.ip)}</p>
+  `;
+  const mailed = await sendEmail({
+    subject: `${summary.subject || 'Contact'} — ${summary.name}`.replace(/[\r\n]+/g, ' '),
+    html,
+    replyTo: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(summary.email) ? summary.email : undefined,
+  });
 
+  if (!received(saved, mailed)) {
+    console.error('CONTACT NOT DELIVERED', { saved, mailed });
+    return res.status(503).json({ error: 'Could not send your message. Please try again or call us.' });
+  }
   return res.status(200).json({ ok: true });
-}
-
-function escape(s) {
-  if (s == null) return '';
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }

@@ -410,12 +410,13 @@ export default function ContactPage({ onHome, onAbout, onPricing, onBlog, onTrac
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(lead),
     })
-      .catch(() => {})
-      .finally(() => {
-        setSending(false);
+      .then((r) => {
+        if (!r.ok) throw new Error('send failed');
         setSubmitted(true);
         toast.success(t(lang, 'toastMessageSent'));
-      });
+      })
+      .catch(() => toast.error(t(lang, 'toastSendFailed')))
+      .finally(() => setSending(false));
   };
 
   return (

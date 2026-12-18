@@ -630,12 +630,13 @@ const LeadMagnet = ({ lang }) => {
         note: `FREE AUDIT REQUEST · URL: ${form.url}`,
       }),
     })
-      .catch(() => {})
-      .finally(() => {
-        setSending(false);
+      .then((r) => {
+        if (!r.ok) throw new Error('send failed');
         setDone(true);
         toast.success(t(lang, 'toastAuditSent'));
-      });
+      })
+      .catch(() => toast.error(t(lang, 'toastSendFailed')))
+      .finally(() => setSending(false));
   };
 
   const fieldClass = (key) =>

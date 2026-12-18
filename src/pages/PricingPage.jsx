@@ -615,12 +615,14 @@ export default function PricingPage({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(lead),
     })
-      .catch(() => {})
-      .finally(() => {
-        setSending(false);
-        setSubmitted({ refId, total });
+      .then(async (r) => {
+        if (!r.ok) throw new Error('send failed');
+        const body = await r.json().catch(() => ({}));
+        setSubmitted({ refId: body.refId || refId, total });
         toast.success(t(lang, 'toastQuoteSent'));
-      });
+      })
+      .catch(() => toast.error(t(lang, 'toastSendFailed')))
+      .finally(() => setSending(false));
   };
 
   const reset = () => {
