@@ -7,6 +7,7 @@ import { createClient } from '@supabase/supabase-js';
 let client = null;
 
 export function getSupabase() {
+  if (process.env.NODE_ENV === 'test' && globalThis.__supabaseMock) return globalThis.__supabaseMock;
   if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
     return null;
   }

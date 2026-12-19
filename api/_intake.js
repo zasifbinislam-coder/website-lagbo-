@@ -32,8 +32,14 @@ export function clientIp(req) {
   return (Array.isArray(xf) ? xf[0] : xf || '').split(',')[0].trim().slice(0, 64);
 }
 
+// The ref id doubles as the lookup key on the public /track and /payment pages,
+// so it must not be guessable: 8 chars from a 32-symbol alphabet (~40 bits).
+// (Older leads keep their 5-digit ids; those are still looked up the same way.)
+const REF_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export function newRefId(prefix = 'WL') {
-  return `${prefix}-${randomInt(10000, 100000)}`;
+  let out = '';
+  for (let i = 0; i < 8; i++) out += REF_ALPHABET[randomInt(REF_ALPHABET.length)];
+  return `${prefix}-${out}`;
 }
 
 /* Best-effort in-memory limiter (per serverless instance). It slows down

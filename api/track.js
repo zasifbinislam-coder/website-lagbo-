@@ -1,20 +1,26 @@
 /* Vercel serverless function — looks up a lead by ref_id from Supabase.
  * Returns a small "public-safe" projection so the customer can see status
- * and timeline without exposing internal fields like IP / UA / payload. */
+ * and timeline without exposing internal fields like IP / UA / payload.
+ * The ref id is the only secret here, so: exact match only (no LIKE
+ * wildcards), rate limited, and only the customer's first name is returned. */
 
 import { getSupabase } from './_supabase.js';
+import { clientIp, rateLimited } from './_intake.js';
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   res.setHeader('Cache-Control', 'no-store');
 
-  if (req.method === 'OPTIONS') return res.status(200).end();
+  if (req.method === 'OPTIONS') return res.status(204).end();
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
 
-  const refId = (req.query.ref || req.query.refId || '').toString().trim();
+  if (rateLimited(`track:${clientIp(req) || 'unknown'}`, 30, 10 * 60 * 1000)) {
+    return res.status(429).json({ error: 'Too many requests. Please try again later.' });
+  }
+
+  const refId = (req.query.ref || req.query.refId || '').toString().trim().toUpperCase();
   if (!refId) return res.status(400).json({ error: 'Missing ref query parameter' });
+  // Only characters a real ref id can contain: blocks %, _ and anything odd.
+  if (!/^[A-Z0-9-]{4,24}$/.test(refId)) return res.status(404).json({ error: 'Not found' });
 
   const supa = getSupabase();
   if (!supa) {
@@ -24,7 +30,7 @@ export default async function handler(req, res) {
   const { data, error } = await supa
     .from('leads')
     .select('ref_id, submitted_at, name, type, features, duration, pricing, status, lang')
-    .ilike('ref_id', refId) // case-insensitive match
+    .eq('ref_id', refId)
     .maybeSingle();
 
   if (error) {
@@ -40,7 +46,7 @@ export default async function handler(req, res) {
     lead: {
       refId: data.ref_id,
       submittedAt: data.submitted_at,
-      name: data.name,
+      name: String(data.name || '').trim().split(/\s+/)[0] || '',
       type: data.type,
       features: data.features || [],
       duration: data.duration,
